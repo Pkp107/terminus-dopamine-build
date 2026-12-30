@@ -1,0 +1,111 @@
+name: "Terminus MCP: build and upload"
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'mcp-trigger'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+    steps:
+      - name: Xcode Setup
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+            repository: Pkp107/Dopamine
+            ref: terminus-27-sptmprobe
+            token: ${{ github.token }}
+            submodules: recursive
+
+      - name: Install Procursus
+        uses: dhinakg/procursus-action@main
+        with:
+          packages: ldid findutils sed coreutils make
+
+      - name: Install better GNU Make
+        run: |
+          brew install make
+          echo "PATH=$(brew --prefix make)/libexec/gnubin:$PATH" >> $GITHUB_ENV
+
+      - name: Install THEOS
+        run: |
+          set -x
+          export BASEDIR="$(pwd)"
+          export THEOS="${BASEDIR}/theos"
+          mkdir -p $THEOS
+          curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos >> install-theos.sh
+          gsed -E "/^\s*get_theos\s*$/,+1 s/^(\s*)(get_sdks)\s*$/\1mkdir -p \${THEOS}\/sdks\n\1touch \${THEOS}\/sdks\/sdk\n\1\2/g" -i install-theos.sh
+          bash install-theos.sh
+          curl -L https://github.com/theos/sdks/releases/latest/download/iPhoneOS16.5.sdk.tar.xz --output $THEOS/sdks/iPhoneOS16.5.sdk.tar.xz
+          gunzip $THEOS/sdks/iPhoneOS16.5.sdk.tar.xz
+          tar -xf $THEOS/sdks/iPhoneOS16.5.sdk.tar -C $THEOS/sdks
+          rm $THEOS/sdks/iPhoneOS16.5.sdk.tar
+          cd $BASEDIR
+
+      - name: Set Environment Variables
+        run: |
+          set -x
+          SHASH=$(git rev-parse --short HEAD)
+          echo "shorthash=${SHASH}" >> $GITHUB_ENV
+
+      - name: Fetch exact kernel images
+        run: |
+          set -x
+          python3 -m venv .images-venv
+          .images-venv/bin/pip install --quiet remotezip zstandard
+          .images-venv/bin/python Terminus/fetch_images.py Application
+
+      - name: Build Terminus framework
+        run: |
+          set -x
+          OUT_DIR="$GITHUB_WORKSPACE/Application" bash Terminus/build.sh
+
+      - name: Build
+        run: |
+          set -x
+          export BASEDIR="$(pwd)"
+          export THEOS="${BASEDIR}/theos"
+          gmake -j$(sysctl -n hw.logicalcpu) NIGHTLY=1 SKIP_PACK=1
+
+      - name: Make Terminus MCP IPA
+        run: |
+          set -x
+          APP="Application/build/Build/Products/Debug-iphoneos/Dopamine.app"
+          python3 - "$APP/Info.plist" <<'PY'
+          import plistlib, sys
+          path = sys.argv[1]
+          with open(path, 'rb') as handle:
+              info = plistlib.load(handle)
+          info['CFBundleIdentifier'] = 'com.parth.terminus.mcp'
+          info['CFBundleDisplayName'] = 'Terminus MCP'
+          info['CFBundleName'] = 'TerminusMCP'
+          info['TerminusMCPMode'] = True
+          info['NSLocalNetworkUsageDescription'] = 'Terminus MCP serves filesystem and kernel tools on the local network.'
+          with open(path, 'wb') as handle:
+              plistlib.dump(info, handle, fmt=plistlib.FMT_BINARY)
+          PY
+          xattr -rc "$APP" || true
+          ldid -SApplication/Dopamine/Dopamine.entitlements "$APP/Dopamine"
+          ldid -s "$APP"
+          rm -rf Payload TerminusMCP.ipa
+          mkdir Payload
+          cp -r "$APP" Payload/TerminusMCP.app
+          zip -Ar TerminusMCP.ipa Payload
+          ls -la TerminusMCP.ipa
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@main
+        with:
+          name: TerminusMCP
+          path: |
+            ${{ github.workspace }}/TerminusMCP.ipa
