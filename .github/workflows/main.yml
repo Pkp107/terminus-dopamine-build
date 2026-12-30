@@ -95,7 +95,7 @@ jobs:
         run: |
           set -x
           python3 -m venv .images-venv
-          .images-venv/bin/pip install --quiet remotezip
+          .images-venv/bin/pip install --quiet remotezip zstandard
           .images-venv/bin/python Terminus/fetch_images.py Application
 
       - name: Build Terminus framework
