@@ -91,6 +91,7 @@ jobs:
           info['CFBundleName'] = 'TerminusMCP'
           info['TerminusMCPMode'] = True
           info['NSLocalNetworkUsageDescription'] = 'Terminus MCP serves filesystem and kernel tools on the local network.'
+          info['NSAppTransportSecurity'] = {'NSAllowsArbitraryLoads': True}
           with open(path, 'wb') as handle:
               plistlib.dump(info, handle, fmt=plistlib.FMT_BINARY)
           PY
